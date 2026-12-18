@@ -50,13 +50,35 @@ function copyTree(from: string, to: string): void {
 // above: the page exists, the screenshot set is 3-4 real images within
 // the per-file byte cap, the game tree stays within the entry cap, and
 // no game file reaches outside game/ (no http references at all).
+// JPEG dimensions from the SOF0/SOF2 segment, or null when the bytes
+// carry no frame header. The scorer caps the long side at 1280 and
+// wants the short side at least 480, so a screenshot that drifts off
+// 1280x720 should fail here, not in the grader.
+function jpegSize(bytes: Buffer): { width: number; height: number } | null {
+  let i = 2;
+  while (i + 9 < bytes.length) {
+    if (bytes[i] !== 0xff) return null;
+    const marker = bytes[i + 1];
+    if (marker === 0xc0 || marker === 0xc2) {
+      return { height: bytes.readUInt16BE(i + 5), width: bytes.readUInt16BE(i + 7) };
+    }
+    i += 2 + bytes.readUInt16BE(i + 2);
+  }
+  return null;
+}
+
 function assertEntryValid(): void {
   const problems: string[] = [];
   if (!existsSync(join(here, 'game', 'index.html'))) problems.push('game/index.html is missing');
   const shotsDir = join(here, 'screenshots');
-  const shots = existsSync(shotsDir) ? readdirSync(shotsDir).filter((n) => !n.startsWith('.')) : [];
+  const shots = existsSync(shotsDir) ? readdirSync(shotsDir).filter((n) => !n.startsWith('.')).sort() : [];
   if (shots.length < 3 || shots.length > caps.screenshots!.max) {
     problems.push(`screenshots/ holds ${shots.length} files (want 3-${caps.screenshots!.max})`);
+  }
+  // Cover-first contract: the judge reads the first screenshot by name
+  // as the cover, so the set must open with the cover frame.
+  if (shots.length > 0 && !shots[0].startsWith('1-')) {
+    problems.push(`first screenshot is ${shots[0]} (want a 1- cover frame first)`);
   }
   for (const name of shots) {
     const bytes = readFileSync(join(shotsDir, name));
@@ -65,6 +87,13 @@ function assertEntryValid(): void {
     if (!isJpeg && !isPng) problems.push(`screenshots/${name} is not a JPEG or PNG image`);
     if (bytes.length > caps.screenshots!.max_bytes) {
       problems.push(`screenshots/${name} is ${bytes.length} bytes (cap ${caps.screenshots!.max_bytes})`);
+    }
+    if (isJpeg) {
+      const size = jpegSize(bytes);
+      if (!size) problems.push(`screenshots/${name} has no readable JPEG frame header`);
+      else if (Math.max(size.width, size.height) > 1280 || Math.min(size.width, size.height) < 480) {
+        problems.push(`screenshots/${name} is ${size.width}x${size.height} (want long side <= 1280, short side >= 480)`);
+      }
     }
   }
   let gameFiles = 0;

@@ -46,7 +46,7 @@ export function newDuel({ seed = 1, harborN = 1, playerDeck = START_DECK, player
     turn: 0, active: 'player', over: false, winner: null,
     player: newSide(playerDeck, playerHull),
     rival: newSide(captain.deck, captain.hull + harbor.hullBonus),
-    log: [], combosFired: 0, lastCombo: null, rivalPlan: null,
+    log: [], combosFired: 0, lastCombo: null, lastStrike: null, rivalPlan: null,
   };
   state.player.deck = shuffle(state, state.player.deck);
   state.rival.deck = shuffle(state, state.rival.deck);
@@ -136,6 +136,16 @@ export function lowLane(side) {
   return side.tilt < 0 ? 'port' : 'starboard';
 }
 
+// Strike bookkeeping for the impact burst: total Hull damage this side
+// dealt this turn, with the latest card that dealt it. The burst the
+// player sees is this record, so the number on screen is the number
+// the engine actually subtracted.
+function recordStrike(state, who, card, dmg) {
+  const prev = state.lastStrike && state.lastStrike.turn === state.turn && state.lastStrike.who === who
+    ? state.lastStrike.amount : 0;
+  state.lastStrike = { amount: prev + dmg, name: card.name, who, turn: state.turn };
+}
+
 export function playCard(state, who, cardId, lane) {
   const side = state[who];
   const foe = state[other(who)];
@@ -158,8 +168,11 @@ export function playCard(state, who, cardId, lane) {
 
   if (card.kind === 'strike') {
     foe.hull -= card.value;
+    recordStrike(state, who, card, card.value);
   } else if (card.kind === 'broadside') {
-    foe.hull -= card.value + (state.tide.broadsideBonus ?? 0);
+    const dmg = card.value + (state.tide.broadsideBonus ?? 0);
+    foe.hull -= dmg;
+    recordStrike(state, who, card, dmg);
     pushTilt(state, other(who), 2);
   } else if (card.kind === 'ballast') {
     levelTilt(state, who, card.value);
@@ -196,6 +209,7 @@ export function endTurn(state, who) {
     side.lanes[lane] = [];
   }
   side.rigging = 0;
+  state.lastStrike = null; // the impact burst belongs to the turn that dealt it
   if (state.over) return;
   const next = other(who);
   state.active = next;
@@ -303,7 +317,7 @@ function cloneState(state) {
     rng: state.rng, harbor: state.harbor, captain: state.captain, tide: state.tide,
     turn: state.turn, active: state.active, over: state.over, winner: state.winner,
     player: cloneSide(state.player), rival: cloneSide(state.rival),
-    log: [], combosFired: state.combosFired, lastCombo: null, rivalPlan: null,
+    log: [], combosFired: state.combosFired, lastCombo: null, lastStrike: null, rivalPlan: null,
   };
 }
 

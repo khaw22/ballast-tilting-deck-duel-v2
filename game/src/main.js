@@ -10,7 +10,7 @@ import { ALL_CARDS, CARD_BY_ID, START_DECK, suitOf } from './cards.js';
 import { captainById, harborByN, tideById, HARBORS } from './harbors.js';
 import {
   cardCost, effectiveWeight, endTurn, inRedZone, legalPlays, lowLane,
-  newDuel, playCard, runPlannedTurn,
+  newDuel, planTurn, playCard, runPlannedTurn,
 } from './engine.js';
 
 const app = document.getElementById('app');
@@ -120,7 +120,7 @@ function mapHtml() {
     const cls = h.n <= campaign.taken ? 'taken' : h.n === campaign.harborN ? 'current' : h.boss ? 'boss' : '';
     // Stagger labels: odd harbors below their node, even above; the boss
     // label hangs below and pulls left so it never clips the map edge.
-    const labelTransform = h.boss ? 'translate(-88%,26px)'
+    const labelTransform = h.boss ? 'translate(-72%,-42px)'
       : h.n % 2 === 1 ? 'translate(-50%,26px)' : 'translate(-50%,-40px)';
     return `<div class="node ${cls}" style="left:${h.x}%;top:${h.y}%">${h.n}</div>
       <div class="node-label" style="left:${h.x}%;top:${h.y}%;transform:${labelTransform}">${esc(h.name)}</div>`;
@@ -207,6 +207,37 @@ function laneHtml(lane) {
   </div>`;
 }
 
+function rivalHandHtml() {
+  // The rival's hand sits beside their panel as a fanned row of backs,
+  // with the first planned play face-up: the intent chip telegraphs the
+  // headline, this telegraphs the card itself. Both come from the real
+  // plan the rival will execute, so the frame never promises a play
+  // the engine will not make.
+  const hand = duel.rival.hand;
+  const planned = duel.rivalPlan?.plays?.[0];
+  const backs = hand.map((id, i) => {
+    if (planned && id === planned.cardId) return '';
+    const tilt = (i - (hand.length - 1) / 2) * 5;
+    return `<div class="back" style="transform:rotate(${tilt}deg)"></div>`;
+  }).join('');
+  let face = '';
+  if (planned) {
+    const card = CARD_BY_ID.get(planned.cardId);
+    const suit = suitOf(card);
+    face = `<div class="rival-face"><span class="rf-tag">NEXT</span><span class="v" style="color:${suit.color}">${card.value}</span> ${suit.icon}<br>${esc(card.name)}<br><small>${card.kind} · ⚖${card.weight}</small></div>`;
+  }
+  const label = planned
+    ? `RIVAL HAND · ${hand.length} cards · NEXT telegraphed`
+    : `RIVAL HAND · ${hand.length} cards`;
+  return `<div id="rival-hand">${backs}${face}</div><div id="rival-hand-label">${label}</div>`;
+}
+
+function strikeBurstHtml() {
+  const s = duel.lastStrike;
+  if (!s || s.who !== 'player' || s.turn !== duel.turn) return '';
+  return `<div id="strike-burst">💥 −${s.amount} HULL<small>this turn · ${esc(s.name)} last</small></div>`;
+}
+
 function renderDuel() {
   const p = duel.player;
   const plays = legalPlays(duel, 'player');
@@ -216,7 +247,6 @@ function renderDuel() {
     const cls = `${selected === id ? 'selected' : ''}${playable.has(id) ? '' : ' unplayable'}`;
     return cardHtml(card, { cls, key: String(i + 1), cost: cardCost(duel, 'player', card) });
   }).join('');
-  const backs = duel.rival.hand.map(() => '<div class="back"></div>').join('');
   const planks = [0, 1, 2, 3, 4, 5].map((i) => `<div class="plank" style="bottom:${i * 34}px"></div>`).join('');
   // The waterline stays level while the deck rotates under it; its height
   // climbs into the low lane once tilt passes the soak threshold.
@@ -225,7 +255,7 @@ function renderDuel() {
     ? `<div id="combo-banner">✨ ${esc(duel.lastCombo.name)}: ${esc(duel.lastCombo.text)}</div>` : '';
   const banter = `<div id="banter">“${esc(duel.captain.banter[banterIdx % duel.captain.banter.length])}”</div>`;
   const hint = selected
-    ? `Playing <b>${esc(CARD_BY_ID.get(selected).name)}</b> — choose a lane (Q Port · E Starboard). Weight ⚖${effectiveWeight(duel, CARD_BY_ID.get(selected))} tips that side.`
+    ? `Playing <b>${esc(CARD_BY_ID.get(selected).name)}</b> — choose a lane (Q Port · E Starboard). Weight ⚖${effectiveWeight(duel, CARD_BY_ID.get(selected))} tips that side.${CARD_BY_ID.get(selected).kind === 'broadside' ? ' <b>Broadside live in the red zone!</b>' : ''}`
     : `Turn ${duel.turn}. Click a card, then a lane. Strikes damage the rival — and tip you toward the waterline.${inRedZone(duel, 'player') ? ' <b>You are in the red zone: Broadsides live!</b>' : ''}`;
   app.innerHTML = stageShell(`
     <div id="dilemma">Every strike tips the deck. Sink them before you swamp.<small>BALLAST · HARBOR ${duel.harbor.n}/12 · ${esc(duel.harbor.name).toUpperCase()} · ${esc(duel.tide.name).toUpperCase()}</small></div>
@@ -233,14 +263,14 @@ function renderDuel() {
     <div id="harbor-line">Harbor <b>${duel.harbor.n}/12</b> · ${esc(duel.harbor.name)}<br>Tide: <b>${esc(duel.tide.name)}</b> · soak ±${duel.tide.soak} · leak ±${duel.tide.leak}<br>Combos this campaign: <b>${campaign.combos + duel.combosFired}</b></div>
     <button class="btn ghost" id="mute">${muted ? '🔇 muted' : '🔊 sound'}</button>
     ${captainHtml('rival')}${captainHtml('player')}${banter}
-    <div id="rival-hand">${backs}</div>
+    ${rivalHandHtml()}
     ${combo}
+    ${strikeBurstHtml()}
     <div id="deck-wrap"><div id="deck" style="transform:rotate(${tiltAngle(p.tilt)}deg)">
       <div class="mast"></div><div class="sailcloth"></div>${planks}
       ${laneHtml('port')}${laneHtml('starboard')}
     </div>
     <div id="waterline" style="bottom:${waterBottom}px"><span class="wl-tag">🌊 WATERLINE</span></div>
-    <div id="tilt-readout">deck tilt ${p.tilt > 0 ? '+' : ''}${p.tilt}° · soak at ±${duel.tide.soak} · leak at ±${duel.tide.leak} · rival tilt ${duel.rival.tilt > 0 ? '+' : ''}${duel.rival.tilt}</div>
     </div>
     <div id="hint">${hint}</div>
     <div id="controls">
@@ -428,42 +458,56 @@ addEventListener('keydown', (e) => {
 // exact frame the brief asks for. No fake numbers: Hull, tilt and intent
 // all come from the staged state.
 function stageCover() {
-  campaign.harborN = 3;
-  campaign.taken = 2;
-  duel = newDuel({ seed: 4242, harborN: 3, playerDeck: START_DECK, playerHull: 24 });
+  // A real late-campaign moment, played forward through the engine:
+  // Harbor 7 of 12 with 6 harbors taken and 8 combos banked. The turn
+  // began at tilt −3; two Port strikes (Siege Lashing, then Breeze
+  // Card) drove the deck to −8 — red zone, Port lane under the
+  // waterline, CATAPULT ROPE fired, rival Hull 17 → 9. The frame pins
+  // the decision that follows: Dawn Beacon selected, its Broadside
+  // live, the dry Starboard lane lit as the target.
+  campaign.harborN = 7;
+  campaign.taken = 6;
+  campaign.combos = 8;
+  campaign.hull = 30;
+  campaign.deck = [...START_DECK, 'lantern-9g', 'rope-10', 'anchor-11', 'sail-11'];
+  duel = newDuel({ seed: 4242, harborN: 7, playerDeck: campaign.deck, playerHull: 30 });
   screen = 'duel';
   const p = duel.player;
-  p.hull = 14; p.maxHull = 24;
-  duel.rival.hull = 9; duel.rival.maxHull = 26;
+  p.hull = 14;
+  duel.rival.hull = 17;
   duel.turn = 5;
-  p.rigging = 4;
-  p.hand = ['rope-10', 'sail-7', 'lantern-9', 'anchor-4', 'sail-2'];
-  p.lanes = { port: ['rope-6'], starboard: ['anchor-1'] };
-  p.tilt = -5; // Port down: soaked, waterline over the Port lane
-  p.soaked = true;
-  duel.rival.lanes = { port: ['rope-5'], starboard: [] };
+  p.tilt = -3;
+  p.soaked = false;
+  p.rigging = 5;
+  p.hand = ['rope-10', 'sail-2', 'sail-7', 'lantern-9', 'anchor-4', 'rope-4', 'lantern-3'];
+  p.deck = p.deck.filter((id) => !p.hand.includes(id));
+  p.lanes = { port: [], starboard: [] };
+  p.playedThisTurn = [];
+  duel.rival.hand = duel.rival.deck.splice(0, 5);
   duel.rival.tilt = 3;
-  duel.rivalPlan = { plays: [], headline: 'BROADSIDE 7' };
-  duel.tide = tideById('spring-tide');
-  duel.harbor = harborByN(3);
-  duel.lastCombo = null;
+  duel.rival.lanes = { port: [], starboard: [] };
+  playCard(duel, 'player', 'rope-10', 'port'); // Strike 6, weight 4: tilt −7
+  playCard(duel, 'player', 'sail-2', 'port'); // Strike 2, weight 1: tilt −8, CATAPULT ROPE
+  p.soaked = true; // tilt −8 is past the soak line: the Port lane is awash
+  selected = 'lantern-9';
+  duel.rivalPlan = planTurn(duel, 'rival');
   renderDuel();
 }
 
 function stageTitle() {
-  campaign.harborN = 5;
-  campaign.taken = 4;
+  campaign.harborN = 7;
+  campaign.taken = 6;
   campaign.deck = [...START_DECK, 'lantern-9g', 'rope-10', 'anchor-11', 'sail-11'];
   renderTitle();
 }
 
 function stageWin() {
-  campaign.harborN = 5;
-  campaign.taken = 5;
-  campaign.combos = 11;
-  campaign.hull = 29;
+  campaign.harborN = 7;
+  campaign.taken = 7;
+  campaign.combos = 12;
+  campaign.hull = 31;
   campaign.deck = [...START_DECK, 'rope-10', 'anchor-11', 'sail-11', 'lantern-9g'];
-  duel = newDuel({ seed: 99, harborN: 5, playerDeck: campaign.deck, playerHull: 28 });
+  duel = newDuel({ seed: 99, harborN: 7, playerDeck: campaign.deck, playerHull: 30 });
   duel.lastCombo = { name: 'SIGNAL RUN', text: '+2 Rigging', who: 'player' };
   draftOffer = ['lantern-9g', 'anchor-12', 'sail-11g'];
   renderDraft();
